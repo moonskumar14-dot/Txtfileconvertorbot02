@@ -132,7 +132,7 @@ async def start_command(bot: Client, message: Message):
     
     
     # Caption for the image
-    caption = f"**𝐇𝐞𝐥𝐥𝐨 𝐃𝐞𝐚𝐫  👋!\n\n➠ 𝐈 𝐚𝐦 𝐚 𝐓𝐞𝐱𝐭 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐞𝐫 𝐁𝐨𝐭 𝐌𝐚𝐝𝐞 𝐖𝐢𝐭𝐡 ♥️\n➠ Can Extract Videos & Pdf Form Your Text File and Upload to Telegram\n\n➠ 𝐔𝐬𝐞 /drm 𝐂𝐨𝐦𝐦𝐚𝐧𝐝 𝐓𝐨 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐅𝐫𝐨𝐦 𝐓𝐗𝐓 𝐅𝐢𝐥𝐞  \n\n➠𝐌𝐚𝐝𝐞 𝐁𝐲: @EX_DOLPHIN **\n"
+    caption = f"**𝐇𝐞𝐥𝐥𝐨 𝐃𝐞𝐚𝐫  👋!\n\n➠ 𝐈 𝐚𝐦 𝐚 𝐓𝐞𝐱𝐭 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐞𝐫 𝐁𝐨𝐭 𝐌𝐚𝐝𝐞 𝐖𝐢𝐭𝐡 ♥️\n➠ Can Extract Videos & Pdf Form Your Text File and Upload to Telegram\n\n➠ 𝐔𝐬𝐞 /drm 𝐂𝐨𝐦𝐦𝐚𝐧𝐝 𝐓𝐨 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐅𝐫𝐨𝐦 𝐓𝐗𝐓 𝐅𝐢𝐥𝐞  \n➠ 𝐔𝐬𝐞 /download_m3u8 𝐂𝐨𝐦𝐦𝐚𝐧𝐝 𝐓𝐨 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐌3𝐔8 𝐏𝐥𝐚𝐲𝐥𝐢𝐬𝐭\n\n➠𝐌𝐚𝐝𝐞 𝐁𝐲: @EX_DOLPHIN **\n"
     
     # Send the image with the caption
     await bot.send_photo(
@@ -538,4 +538,184 @@ async def account_login(bot: Client, m: Message):
     
   
 processing_request = False  
+
+
+# ── M3U8 playlist downloader ──────────────────────────────────────────────────
+
+MAX_M3U8_SIZE = 20 * 1024 * 1024  # 20 MB hard cap before sending to Telegram
+M3U8_TIMEOUT  = 30                 # seconds
+
+
+def _is_valid_url(url: str) -> bool:
+    """Return True if *url* looks like a well-formed http/https URL."""
+    try:
+        parsed = urlparse(url)
+        return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+    except Exception:
+        return False
+
+
+@bot.on_message(filters.command(["download_m3u8", "m3u8"]))
+async def download_m3u8(bot: Client, m: Message):
+    """
+    /download_m3u8  –  fetch an m3u8 playlist URL and send the file back.
+
+    Usage:
+        /download_m3u8          → bot asks for the URL interactively
+        /download_m3u8 <url>    → URL supplied inline with the command
+    """
+    user_id = m.from_user.id
+    if user_id not in auth_users:
+        await m.reply_text(
+            "**⛔ You are not authorised to use this command.\n"
+            "Contact the developer: @EX_DOLPHIN**"
+        )
+        return
+
+    # ── 1. Obtain the URL ────────────────────────────────────────────────────
+    cmd_parts = m.text.strip().split(maxsplit=1)
+    if len(cmd_parts) == 2:
+        # URL was provided inline: /download_m3u8 https://…
+        raw_url = cmd_parts[1].strip()
+        prompt_msg = None
+    else:
+        # Ask the user to send the URL
+        prompt_msg = await m.reply_text(
+            "**📋 Send me the m3u8 playlist URL:**\n\n"
+            "• Must start with `http://` or `https://`\n"
+            "• Send `cancel` to abort"
+        )
+        url_input: Message = await bot.listen(m.chat.id)
+        raw_url = url_input.text.strip() if url_input.text else ""
+        await url_input.delete(True)
+
+        if raw_url.lower() == "cancel":
+            await prompt_msg.edit("**❌ Cancelled.**")
+            return
+
+    if prompt_msg:
+        await prompt_msg.delete()
+
+    # ── 2. Validate the URL ──────────────────────────────────────────────────
+    if not _is_valid_url(raw_url):
+        await m.reply_text(
+            f"**⚠️ Invalid URL:**\n`{raw_url}`\n\n"
+            "Please provide a valid `http://` or `https://` URL."
+        )
+        return
+
+    status_msg = await m.reply_text(f"**⏳ Fetching playlist…**\n`{raw_url}`")
+
+    # ── 3. Download the playlist ─────────────────────────────────────────────
+    tmp_path = None
+    try:
+        response = requests.get(
+            raw_url,
+            timeout=M3U8_TIMEOUT,
+            stream=True,
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/120.0.0.0 Safari/537.36"
+                )
+            },
+        )
+        response.raise_for_status()
+
+        # ── 4. Size guard (stream, don't buffer everything first) ────────────
+        content_length = int(response.headers.get("Content-Length", 0))
+        if content_length and content_length > MAX_M3U8_SIZE:
+            await status_msg.edit(
+                f"**❌ File too large** ({content_length / 1024 / 1024:.1f} MB).\n"
+                f"Maximum allowed size is {MAX_M3U8_SIZE // 1024 // 1024} MB."
+            )
+            return
+
+        # Collect content with a running size check
+        chunks = []
+        total = 0
+        for chunk in response.iter_content(chunk_size=65536):
+            if chunk:
+                total += len(chunk)
+                if total > MAX_M3U8_SIZE:
+                    await status_msg.edit(
+                        f"**❌ File too large** (> {MAX_M3U8_SIZE // 1024 // 1024} MB). "
+                        "Download aborted."
+                    )
+                    return
+                chunks.append(chunk)
+
+        content = b"".join(chunks)
+
+        # ── 5. Empty-response guard ──────────────────────────────────────────
+        if not content:
+            await status_msg.edit(
+                "**❌ The server returned an empty response.**\n"
+                "Please verify the URL and try again."
+            )
+            return
+
+        # ── 6. Write to a temp file ──────────────────────────────────────────
+        # Derive a sensible filename from the URL path
+        url_path   = urlparse(raw_url).path
+        base_name  = os.path.basename(url_path) or "playlist"
+        if not base_name.endswith(".m3u8"):
+            base_name += ".m3u8"
+
+        with tempfile.NamedTemporaryFile(
+            delete=False, suffix=".m3u8", prefix="m3u8_"
+        ) as tmp:
+            tmp.write(content)
+            tmp_path = tmp.name
+
+        # ── 7. Send the file ─────────────────────────────────────────────────
+        await status_msg.edit("**📤 Uploading playlist file…**")
+        caption = (
+            f"**📄 M3U8 Playlist**\n"
+            f"**➭ File »** `{base_name}`\n"
+            f"**➭ Size »** `{total / 1024:.1f} KB`\n"
+            f"**➭ URL »** `{raw_url}`\n\n"
+            f"✨ **Downloaded by @EX_DOLPHIN**\n"
+            f"**━━━━━━━✦✗✦━━━━━━━**"
+        )
+        await m.reply_document(
+            document=tmp_path,
+            file_name=base_name,
+            caption=caption,
+        )
+        await status_msg.delete()
+
+    except requests.exceptions.Timeout:
+        await status_msg.edit(
+            f"**❌ Request timed out** (>{M3U8_TIMEOUT}s).\n"
+            "The server did not respond in time. Please try again later."
+        )
+    except requests.exceptions.ConnectionError:
+        await status_msg.edit(
+            "**❌ Connection error.**\n"
+            "Could not reach the server. Check the URL and your network."
+        )
+    except requests.exceptions.HTTPError as e:
+        await status_msg.edit(
+            f"**❌ HTTP error:** `{e}`\n"
+            "The server returned an error response."
+        )
+    except requests.exceptions.RequestException as e:
+        await status_msg.edit(f"**❌ Network error:** `{e}`")
+    except Exception as e:
+        await status_msg.edit(f"**❌ Unexpected error:** `{e}`")
+        logging.exception("download_m3u8 unexpected error")
+    finally:
+        # Always clean up the temp file
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+
 bot.run()
+
