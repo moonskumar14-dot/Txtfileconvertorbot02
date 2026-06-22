@@ -150,7 +150,11 @@ async def run_bot(bot: Client, m: Message):
     else:
         editable = await m.reply_text(" Send Your HTML file\n")
         input: Message = await bot.listen(editable.chat.id)
-        html_file = await input.download()
+        try:
+            html_file = await input.download()
+        except ValueError:
+            await m.reply("Please send a valid file. This message doesn't contain any downloadable media.")
+            return
         await input.delete(True)
         await editable.delete()
         with open(html_file, 'r') as f:
@@ -167,8 +171,13 @@ async def run_bot(bot: Client, m: Message):
         txt_file = os.path.splitext(html_file)[0] + '.txt'
         with open(txt_file, 'w') as f:
             f.write('\n'.join(videos))
-        await m.reply_document(document=txt_file,caption="Here is your txt file.")
-        os.remove(txt_file)
+        try:
+            await m.reply_document(document=txt_file,caption="Here is your txt file.")
+        except ValueError:
+            await m.reply("The file is empty (0 bytes). Please send a non-empty file.")
+            return
+        finally:
+            os.remove(txt_file)
 
 
 
